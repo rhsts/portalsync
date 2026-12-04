@@ -2366,8 +2366,8 @@ def element_of(data):
 
 def badge_png(size, colour, picture=None):
     """An RGBA PNG (bytes) of a figure for the main window's slot list: a circle with a ring in the figure's
-    element colour, holding its picture (rows of (r, g, b), any size), or tinted with that colour when there is none.
-    Pure Python, so no image package is needed; drawn 3 x 3 times per pixel for smooth edges and scaling."""
+    element colour, holding its picture (rows of (r, g, b), any size; None for a see-through pixel, which stays
+    see-through so the row's own colour shows), or tinted with that colour when there is none. Pure Python, so no image package is needed; drawn 3 x 3 times per pixel for smooth edges and scaling."""
     import zlib
     ring_rgb = [int(colour[i:i + 2], 16) for i in (1, 3, 5)]
     ring = max(2.0, size / 15)
@@ -2380,7 +2380,7 @@ def badge_png(size, colour, picture=None):
     for y in range(size):
         row = bytearray([0])  # filter: none
         for x in range(size):
-            acc, cover = [0, 0, 0], 0
+            acc, cover, used = [0, 0, 0], 0, 0
             for sy in range(3):
                 for sx in range(3):
                     px, py = x + (sx + 0.5) / 3, y + (sy + 0.5) / 3
@@ -2391,13 +2391,15 @@ def badge_png(size, colour, picture=None):
                         c = ring_rgb
                     elif picture:
                         c = picture[min(src - 1, int(py * src / size))][min(src - 1, int(px * src / size))]
+                        if c is None:  # see-through in the picture (a cut-out figure): not black
+                            cover -= 1
+                            continue
                     else:
                         c = ring_rgb
                         cover -= 0.8  # a light tint of the element colour
                     acc = [a + v for a, v in zip(acc, c)]
-            n = max(1, sum(1 for sy in range(3) for sx in range(3)
-                           if inside(x + (sx + 0.5) / 3, y + (sy + 0.5) / 3, 0)))
-            row += bytes([round(v / n) for v in acc] + [round(255 * max(0, cover) / 9)])
+                    used += 1
+            row += bytes([round(v / max(1, used)) for v in acc] + [round(255 * max(0, cover) / 9)])
         rows.append(bytes(row))
     chunk = lambda kind, data: (struct.pack('>I', len(data)) + kind + data
                                 + struct.pack('>I', zlib.crc32(kind + data) & 0xFFFFFFFF))
@@ -2441,6 +2443,7 @@ def plain_line(text, names, slots=None):
     m = re.fullmatch(r'(\S+?)(?:\.exe)? \(pid \d+\): real portal hidden from it.*', text, re.S | re.I)
     if m:
         return f'{m[1]} sees only the virtual portal'
+    text = re.sub(r'\breal slot (\d+)', lambda r: f'real slot {int(r[1]) + 1}', text)  # counted from 1, as in the window
     text = SKY_FILE.sub(lambda f: f'{f["name"]} ({f["kind"]})', text)  # 'Zook (86bc1263) - current.sky' -> 'Zook (current)'
     text = re.sub(r'\b[0-9a-f]{8}\b', lambda u: names.get(u[0], u[0]), text)
     return text[:1].upper() + text[1:]
@@ -2701,6 +2704,7 @@ class App:
         self.placeholder = tk.Label(self.list_canvas, background=self.CARD, foreground=self.MUTED, justify='center',
                                     font=('Segoe UI', 10),
                                     text='No figures yet.\nPlace one on the real portal, or add one with Add Skylander.')
+        self.wheel(self.list_canvas)  # also over the empty part of the list
         self.save_help = {}  # virtual slot -> what its save state means and what to do (save_state)
         legend = ttk.Frame(body, style='Plain.TFrame')  # what the save icons' colours mean; hover one for more
         legend.pack(fill='x', pady=(8, 0))
@@ -3026,8 +3030,8 @@ class App:
                     log(f'progress.csv: {e}')
             rows[n] = rows[n][:2] + (self.detail_cache[image],) + rows[n][3:]
         self.slot_names.update((n + 1, values[1]) for n, values in rows.items())
-        if rows != self.rows:
-            self.rows = rows
+        if (rows, self.save_help) != (self.rows, getattr(self, 'drawn_help', None)):  # the help shows too: under
+            self.rows, self.drawn_help = rows, self.save_help  # the selected row and in the save icon's tip
             self.draw_rows(images)
             if rows:
                 self.placeholder.place_forget()
@@ -3045,8 +3049,10 @@ class App:
             self.update_link.grid(row=2, column=0, columnspan=3, sticky='w', pady=(6, 0))
             log(f'PortalSync {tag} is available (this is {VERSION}): {self.new_version[1]}')
         warn = f'{unsaved} figure(s) NOT saved to disk' if unsaved else ''
-        if not m:  # no real portal: the line is empty but for this
-            self.real.configure(text=warn)
+        if not m:  # the real portal is not used this run (main(): the virtual portal was not visible over USB)
+            self.real.configure(text='Real portal not in use')
+            self.real_sub.configure(text=warn or 'Figures come from files: add them with Add Skylander. Details are in '
+                                    'portalsync.log.', foreground=self.BAD if warn else self.MUTED)
         while not self.portal.notices.empty():  # a save that failed, progress rescued to another file
             self.alert(self.portal.notices.get_nowait())
         if m:
@@ -3055,9 +3061,12 @@ class App:
             self.real.configure(text=self.short_state(m.state))
             trouble = '. '.join(x for x in [*m.sync_status().split(' · ')[1:], warn] if x)
             on_real = len(real)
+            advice = re.search(r' - (.+?)(?: \(|$)', m.state)  # 'in use by another program - unplug it to free it (…)'
             self.real_sub.configure(
                 text=trouble[:1].upper() + trouble[1:] if trouble else
-                'The figures stay in the game. Saves go onto them when it is back.' if kept else
+                advice[1][:1].upper() + advice[1][1:] + '.' if advice else
+                'The figures stay in the game. ' + ('Saves go onto them when it is back.' if m.write_back else
+                                                   'Their saves stay on this PC.') if kept else
                 (f'{on_real} figure{"s" * (on_real != 1)} on the real portal, ' if 'claimed' in m.state else '')
                 + ('saves go onto the figures' if m.write_back else 'saves stay on this PC'),
                 foreground=self.BAD if trouble else self.MUTED)
@@ -3100,6 +3109,8 @@ class App:
         its element's colour; None when there is no picture or pictures are off (Settings)."""
         import base64
         import tkinter as tk
+        if not self.pictures:  # checked on every call: Settings switches it while the window is open
+            return None
         key, element, size = figure_key(data), element_of(data), size or self.BADGE
         if (key, element, size) not in self.badges:
             path = os.path.join(THUMBS, key.replace(':', '_') + '.png')
@@ -3108,11 +3119,12 @@ class App:
             try:
                 img = tk.PhotoImage(master=self.root, file=path)
                 rgb = lambda c: tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))
-                picture = [[rgb(c) for c in self.root.tk.splitlist(line)] for line in
-                           self.root.tk.splitlist(img.tk.call(img, 'data'))]
+                picture = [[None if img.transparency_get(x, y) else rgb(c)  # 'data' gives see-through as black
+                            for x, c in enumerate(self.root.tk.splitlist(line))]
+                           for y, line in enumerate(self.root.tk.splitlist(img.tk.call(img, 'data')))]
             except tk.TclError:
                 picture = None  # no picture: draw_rows shows a dot in the element's colour instead
-            png = picture and self.pictures and badge_png(size, ELEMENT_COLOURS.get(element, NO_ELEMENT), picture)
+            png = picture and badge_png(size, ELEMENT_COLOURS.get(element, NO_ELEMENT), picture)
             self.badges[key, element, size] = png and tk.PhotoImage(master=self.root, data=base64.b64encode(png).decode())
         return self.badges[key, element, size]
 
@@ -3146,6 +3158,7 @@ class App:
         element's colour), name, progress, where it comes from and an icon for its save state. A click selects
         it and shows what can be done with it; a right-click opens the full menu."""
         import tkinter as tk
+        y = self.list_canvas.canvasy(0)  # where the list is scrolled to, kept through the redraw
         for w in self.slot_list.winfo_children():
             w.destroy()
         self.row_parts = {}
@@ -3194,11 +3207,22 @@ class App:
                 w.bind('<Button-1>', lambda e, n=n: self.select_slot(n))
                 w.bind('<Double-1>', lambda e, n=n: (self.select_slot(n), self.edit_figure()))
                 w.bind('<Button-3>', lambda e, n=n: self.figure_menu(e, n))
-                w.bind('<MouseWheel>', lambda e: self.list_canvas.yview_scroll(-e.delta // 120 * 2, 'units'))
-        self.select_slot(self.picked)
+        self.wheel(self.slot_list)
+        self.select_slot(self.picked, scroll=False)  # drawn again (a game save): the list stays where it was
+        self.slot_list.update_idletasks()
+        self.fit_list()
+        self.list_canvas.yview_moveto(y / max(1, self.slot_list.winfo_reqheight()))
 
-    def select_slot(self, n):
-        """Select the figure in virtual slot n (None: none): its row is highlighted and gets its buttons."""
+    def wheel(self, widget):
+        """The mouse wheel scrolls the slot list over `widget` and everything in it (rows, lines, buttons)."""
+        widget.bind('<MouseWheel>', lambda e: self.list_canvas.yview_scroll(-e.delta // 120 * 2, 'units')
+                    if self.list_scroll.winfo_ismapped() else None)
+        for child in widget.winfo_children():
+            self.wheel(child)
+
+    def select_slot(self, n, scroll=True):
+        """Select the figure in virtual slot n (None: none): its row is highlighted and gets its buttons.
+        scroll: bring the row into view (a click; not when the list is only drawn again)."""
         import tkinter as tk
         from tkinter import ttk
         self.picked = n if n in (self.rows or {}) else None
@@ -3225,7 +3249,9 @@ class App:
         more.configure(command=lambda: self.popup(more.winfo_rootx(), more.winfo_rooty() + more.winfo_height() + 2,
                                                   self.figure_items(self.picked, short=True)))
         more.pack(side='left')
-        self.root.after_idle(self.see_picked)
+        self.wheel(a)
+        if scroll:
+            self.root.after_idle(self.see_picked)
 
     def see_picked(self):
         """Scroll the slot list so the selected row (with its buttons) is in view."""
@@ -4003,6 +4029,8 @@ class App:
     def thumb(self, key):
         """The picture for 'id:variant' from the thumbnails folder (scaled down to fit 96 x 96), or None."""
         import tkinter as tk
+        if not self.pictures:  # Settings: no figure pictures (the view is then called Cards)
+            return None
         if key not in self.thumbs:
             try:
                 path = os.path.join(THUMBS, key.replace(':', '_') + '.png')
