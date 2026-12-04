@@ -380,8 +380,10 @@ def editor_window():
             with open(path, 'rb') as f:
                 saved = f.read()
             assert pb.figure_fields(saved)['gold'] == 4321 and bytes(server.portal.slots[n].data) == saved
-            kept = [p for p in os.listdir(d) if 'before edit' in p]
-            assert len(kept) == 1 and open(os.path.join(d, kept[0]), 'rb').read() == zook
+            folder = os.path.join(d, 'before edit')  # a figure in dumps/: its before-edit copy is kept out of them
+            kept = os.listdir(folder)
+            assert len(kept) == 1 and 'before edit' in kept[0] and open(os.path.join(folder, kept[0]), 'rb').read() == zook
+            assert not [p for p in os.listdir(d) if p.endswith('.sky') and 'before edit' in p]
             assert pb.REMOVING in server.portal.slots[n].queued  # lifted and placed: the game reads it again
 
             held = saved_figure('86bc1263')
@@ -472,7 +474,7 @@ def hex_tab():
             f = pb.figure_fields(saved)
             assert f['gold'] == 4321 and not f['damaged'] and not pb.figure_info(saved).damaged
             assert saved[:128] == zook[:128] and bytes(server.portal.slots[n].data) == saved
-            assert [p for p in os.listdir(d) if 'before edit' in p] and said[-1] == 'Saved the hex edits to ' + os.path.basename(path) + '.'
+            assert os.listdir(os.path.join(d, 'before edit')) and said[-1] == 'Saved the hex edits to ' + os.path.basename(path) + '.'
             assert pb.changed_blocks(pb.crypt(saved), plain) == [8]  # block 8 changed; its checksums live in it too
 
             held = saved_figure('86bc1263')  # a real figure: written like a restore, every block checked
