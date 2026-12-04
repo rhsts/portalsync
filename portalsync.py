@@ -2446,10 +2446,11 @@ def plain_line(text, names, slots=None):
     return text[:1].upper() + text[1:]
 
 
-def dark_title(window):
-    """Windows 10/11 dark title bar for a Tk window (DWMWA_USE_IMMERSIVE_DARK_MODE)."""
+def dark_title(window, dark=True):
+    """Windows 10/11 dark (or, with dark=False, light again) title bar for a Tk window
+    (DWMWA_USE_IMMERSIVE_DARK_MODE)."""
     try:
-        on = ctypes.c_int(1)
+        on = ctypes.c_int(1 if dark else 0)
         ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(int(window.wm_frame(), 16)), 20, ctypes.byref(on), 4)
     except (OSError, ValueError, AttributeError):
         pass
@@ -2768,10 +2769,10 @@ class App:
         self.status.pack(fill='x')
         if not self.show_log.get():
             self.activity.pack_forget()
-        if dark_wanted(self.settings()):  # dark title bars too, for this window and every one it opens
+        if self.dark:  # dark title bars too, for this window and every one it opens (apply_theme switches them)
             root.update_idletasks()
             dark_title(root)
-            root.bind_class('Toplevel', '<Map>', lambda e: dark_title(e.widget), add='+')
+        root.bind_class('Toplevel', '<Map>', lambda e: self.dark and dark_title(e.widget), add='+')
         if not self.settings().get('tip_shown'):
             self.status.configure(text='Tip: click a figure to edit it or see its backups; right-click it for everything else.')
             self.remember(tip_shown=True)
@@ -2796,6 +2797,55 @@ class App:
                                         'PortalSync will try once more, and if that fails it saves them to '
                                         f'{UNSAVED} instead.', parent=self.root):
             self.root.destroy()
+
+    @property
+    def dark(self):
+        return self.BG == self.DARK['BG']
+
+    def apply_theme(self):
+        """Switch every open window between light and dark at once, after Look changed in Settings. Tk widgets
+        keep the colours they were made with, so each colour of the old palette is swapped for the same entry of
+        the new one: ttk widgets through their styles, plain Tk widgets, canvas items and text tags one by one."""
+        import tkinter as tk
+        from tkinter import font, ttk
+        new = self.DARK if dark_wanted(self.settings()) else self.LIGHT
+        old = {k: getattr(self, k) for k in self.LIGHT}
+        if old == new:
+            return
+        swap = {}
+        for k in self.LIGHT:
+            swap.setdefault(old[k].lower(), new[k])
+        self.__dict__.update(new)
+        self.style(ttk.Style(self.root), font.nametofont('TkDefaultFont').metrics('linespace'))
+
+        def recolour(get, put, options):
+            for o in options:
+                try:
+                    v = str(get(o)).lower()
+                except tk.TclError:
+                    continue
+                if v in swap:
+                    put(**{o: swap[v]})
+        options = ('background', 'foreground', 'highlightbackground', 'highlightcolor', 'activebackground',
+                   'activeforeground', 'insertbackground', 'selectbackground', 'selectforeground',
+                   'disabledforeground', 'troughcolor', 'readonlybackground', 'fill', 'outline')
+        todo = [self.root]
+        while todo:
+            w = todo.pop()
+            todo.extend(w.winfo_children())
+            recolour(w.cget, w.configure, options)  # a ttk widget's own colours (most come from its style)
+            if isinstance(w, tk.Canvas):
+                for item in w.find_all():
+                    recolour(lambda o, i=item: w.itemcget(i, o), lambda i=item, **kw: w.itemconfigure(i, **kw),
+                             ('fill', 'outline', 'activefill'))
+            if isinstance(w, tk.Text):
+                for tag in w.tag_names():
+                    recolour(lambda o, t=tag: w.tag_cget(t, o), lambda t=tag, **kw: w.tag_configure(t, **kw),
+                             ('background', 'foreground'))
+            if isinstance(w, (tk.Tk, tk.Toplevel)):
+                dark_title(w, self.dark)
+        self.rows = None  # drawn again
+        self.refresh()
 
     def style(self, s, line):
         s.theme_use('clam')  # the only built-in theme whose colours can all be set
@@ -2829,17 +2879,21 @@ class App:
         s.map('Accent.TButton', foreground=[('disabled', self.DISABLED)],
               **{k: accent_states for k in ('bordercolor', *flat(''))})
         self.box = round(line * 1.15)  # Windows 11 checkbox: clam's own is a tiny box with an X
-        self.box_images = [self.checkbox(self.box, on, hover) for on in (False, True) for hover in (False, True)]
-        off, off_hover, on, on_hover = self.box_images
-        box = 'BoxDark.indicator' if self.BG == self.DARK['BG'] else 'Box.indicator'  # style() runs again after the welcome
+        # style() runs again after the welcome and on every switch of Look (apply_theme): each theme's elements are
+        # made once, and their images kept for good (Tk drops an image Python lets go of, and the element shows nothing)
+        self.indicator_images = getattr(self, 'indicator_images', {})
+        box = 'BoxDark.indicator' if self.dark else 'Box.indicator'
         if box not in s.element_names():
+            self.indicator_images[box] = [self.checkbox(self.box, on, hover) for on in (False, True)
+                                          for hover in (False, True)]
+            off, off_hover, on, on_hover = self.indicator_images[box]
             s.element_create(box, 'image', off, ('selected', 'active', on_hover), ('selected', on),
                              ('active', off_hover), width=self.box + 10, sticky='w')
-        self.switch_images = [self.switch(round(self.box * 2), self.box + 2, on, hover) for on in (False, True)
-                              for hover in (False, True)]
-        off, off_hover, on, on_hover = self.switch_images
-        switch = 'SwitchDark.indicator' if self.BG == self.DARK['BG'] else 'Switch.indicator'
+        switch = 'SwitchDark.indicator' if self.dark else 'Switch.indicator'
         if switch not in s.element_names():
+            self.indicator_images[switch] = [self.switch(round(self.box * 2), self.box + 2, on, hover)
+                                             for on in (False, True) for hover in (False, True)]
+            off, off_hover, on, on_hover = self.indicator_images[switch]
             s.element_create(switch, 'image', off, ('selected', 'active', on_hover), ('selected', on),
                              ('active', off_hover), sticky='e')
         s.layout('Switch.TCheckbutton', [('Checkbutton.padding', {'sticky': 'nswe', 'children': [
@@ -4349,9 +4403,12 @@ class App:
 
         g = self.group(body, 'Window')
         theme = tk.StringVar(value={True: 'dark', 'system': 'system'}.get(self.settings().get('dark'), 'light'))
-        self.segments(g.add('Look', 'Used from the next start.'), theme,
-                      (('light', 'Light'), ('dark', 'Dark'), ('system', 'Like Windows')),
-                      lambda: self.remember(dark={'dark': True, 'system': 'system'}.get(theme.get(), False)))
+
+        def set_theme():
+            self.remember(dark={'dark': True, 'system': 'system'}.get(theme.get(), False))
+            self.apply_theme()  # at once: before 1.8.0 it waited for the next start, which looked like it did nothing
+        self.segments(g.add('Look'), theme, (('light', 'Light'), ('dark', 'Dark'), ('system', 'Like Windows')),
+                      set_theme)
         switch(g.add('Show activity', 'The list of what happened, under the figures. Everything is also kept in '
                                       'portalsync.log.'), self.show_log, self.toggle_log)
         pictures = tk.BooleanVar(value=self.pictures)
@@ -4502,13 +4559,13 @@ class App:
         sound = tk.StringVar(value=self.settings().get('sound', 'portal'))
         self.segments(g.add('Portal sound', 'Where Trap Team plays its trap sounds.'), sound,
                       (('portal', 'Portal'), ('pc', 'PC'), ('off', 'Off')))
-        theme = tk.StringVar(value='dark' if self.settings().get('dark') else 'light')
-        self.segments(g.add('Look'), theme, (('light', 'Light'), ('dark', 'Dark')))
+        theme = tk.StringVar(value={True: 'dark', 'system': 'system'}.get(self.settings().get('dark'), 'light'))
+        self.segments(g.add('Look'), theme, (('light', 'Light'), ('dark', 'Dark'), ('system', 'Like Windows')))
         updates = tk.BooleanVar(value=self.settings().get('check_updates', True))
         self.switch_button(g.add('Check for a new version at start'), updates, None)
 
         def done():
-            self.remember(dark=theme.get() == 'dark', write_back=wb.get(), sound=sound.get(), lights=lights.get(),
+            self.remember(dark={'dark': True, 'system': 'system'}.get(theme.get(), False), write_back=wb.get(), sound=sound.get(), lights=lights.get(),
                           check_updates=updates.get(), setup_done=True)
             d.destroy()
         ttk.Button(bar, text='Start', style='Accent.TButton', command=done).pack(side='right')
