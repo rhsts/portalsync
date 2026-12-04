@@ -1610,6 +1610,15 @@ def activity_words():
     raw = zlib.decompress(png[png.index(b'IDAT') + 4:png.index(b'IEND') - 8])
     assert pixel(12, 12)[:3] == bytes([63, 158, 47]) and 0 < pixel(12, 12)[3] < 100
     assert pb.ELEMENT_COLOURS.keys() >= {e for _, e in pb.DETAILS.values() if e}  # every element has a colour
+    png = pb.badge_png(24, '#3f9e2f', [[None] * 3] * 3)  # a see-through picture stays see-through, never black
+    raw = zlib.decompress(png[png.index(b'IDAT') + 4:png.index(b'IEND') - 8])
+    assert pixel(12, 12)[3] == 0 and pixel(12, 0)[3] > 0  # the ring is still drawn
+    png = pb.badge_png(24, '#3f9e2f', [[None, (200, 10, 10), None]] * 3)
+    raw = zlib.decompress(png[png.index(b'IDAT') + 4:png.index(b'IEND') - 8])
+    assert pixel(12, 12) == bytes([200, 10, 10, 255]) and pixel(5, 12)[3] == 0
+    off = SimpleNamespace(pictures=False)  # Settings → Show figure pictures off: at once, in every window
+    assert pb.App.badge(off, figure('86bc1263')) is None and pb.App.thumb(off, '0:0') is None
+    assert plain('real slot 0: 86bc1263 back, still in virtual slot 1') == 'Real slot 1: Zook back, still in virtual slot 1'
 
 
 def figure_alone():
